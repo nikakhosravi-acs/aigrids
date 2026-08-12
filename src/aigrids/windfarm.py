@@ -138,9 +138,13 @@ def _split_data(
 
     # columns
     STATIC_COLS = ["Tmstamp", "x", "y", "Ele"]
+    # Patv is included here as an input feature (the turbine's own historic
+    # power output, per the task's stated input definition), not just as
+    # the label. No leakage: the historic feature block only ever indexes
+    # [start:h_end), while the label only indexes [h_end:p_end) below.
     SEQ_COLS    = [
         c for c in df_dataset.columns
-        if c not in ("TurbID", "Patv", *STATIC_COLS)
+        if c not in ("TurbID", *STATIC_COLS)
     ]
 
 
@@ -287,6 +291,10 @@ def _load_and_merge_df(local_dir: str) -> pd.DataFrame:
     path_scada = os.path.join(local_dir, 'sdwpf_2001_2112_full.csv')
     df_scada = pd.read_csv(path_scada)
 
+    # mask physically implausible sensor readings (e.g. -273.17C temperature
+    # sentinels, wind/nacelle directions far outside a valid angular range)
+    df_scada = _mask_abnormal_sensor_values(df_scada)
+
     # load location data
     path_loc = os.path.join(local_dir, 'sdwpf_turb_location_elevation.csv')
     df_loc = pd.read_csv(path_loc)
@@ -299,6 +307,36 @@ def _load_and_merge_df(local_dir: str) -> pd.DataFrame:
     gc.collect()
 
     return df_dataset
+
+
+# Physically plausible ranges for raw SCADA sensor columns. Values outside
+# these are masked as NaN rather than guessed at, since they're sensor
+# faults/error codes (e.g. -273.17C is ~absolute zero, clearly not a real
+# ambient reading), not legitimate extreme measurements.
+SENSOR_VALID_RANGES = {
+    "Etmp": (-40, 60),     # ambient temperature, degrees C
+    "Itmp": (-40, 60),     # nacelle internal temperature, degrees C
+    "Wdir": (-180, 180),   # wind direction relative to nacelle, degrees
+    "Ndir": (-720, 720),   # nacelle direction, degrees (SCADA logs can
+                            # accumulate past a single rotation)
+    "Pab1": (0, 89),       # blade pitch angle, degrees
+    "Pab2": (0, 89),
+    "Pab3": (0, 89),
+}
+
+
+def _mask_abnormal_sensor_values(df_scada: pd.DataFrame) -> pd.DataFrame:
+    """
+    Mask out-of-range raw sensor readings as NaN, in place of the sensor
+    fault/error codes they actually represent (see SENSOR_VALID_RANGES).
+    """
+    for col, (lo, hi) in SENSOR_VALID_RANGES.items():
+        if col not in df_scada.columns:
+            continue
+        out_of_range = (df_scada[col] < lo) | (df_scada[col] > hi)
+        df_scada.loc[out_of_range, col] = np.nan
+
+    return df_scada
 
 def _create_taskdescription():
     """Contains natural language description of task. Placeholder."""
