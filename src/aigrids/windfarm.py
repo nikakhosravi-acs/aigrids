@@ -1,7 +1,7 @@
 """Loads standardized subtasks for WindFarm.
 
 See for a full documentation of task and subtask data:
-https://github.com/AI-grids/aidotgrids/blob/master/docs/windfarm.md
+https://github.com/aigrids/aigrids/blob/master/docs/windfarm.md
 
 """
 import os
@@ -21,6 +21,12 @@ AVAIL_SUBTASKNAMES_LIST = [
 
 # Historic data time steps.
 HISTORIC_WINDOW = 144 # 6 * 24, one day data in 10 minute resolution.
+
+# Step size between consecutive sliding windows, in time steps. Striding by
+# a full day (instead of a single time step) avoids near-total overlap
+# between consecutive windows, which otherwise multiplies the number of
+# generated records (and memory usage) by ~HISTORIC_WINDOW for no benefit.
+WINDOW_STRIDE = HISTORIC_WINDOW
 
 # The standardized split ratio for the entire dataset: train, val, test
 SPLIT_RATIO = (0.5, 0.1, 0.4)
@@ -120,9 +126,11 @@ def _split_data(
     elif subtask_name.endswith("72h"):
         pred_window = 432        # 72 h
 
-    # Thin the raw dataframe
-    if 0 < data_frac < 1:
-        df_dataset = df_dataset.sample(frac=data_frac, random_state=seed)
+    # NOTE: data_frac thinning used to happen here, by sampling individual
+    # raw rows before windows were built. That breaks the temporal
+    # contiguity HISTORIC_WINDOW relies on (a "144-step" window could span
+    # an arbitrary time range once rows are missing). It is now applied
+    # after windows are generated, subsampling whole windows instead.
 
     # keep dtypes tidy
     df_dataset["Tmstamp"] = pd.to_datetime(df_dataset["Tmstamp"])
@@ -200,7 +208,7 @@ def _split_data(
             if max_start < 0:
                 continue  # not enough history for this turbine
 
-            for start in range(max_start + 1):
+            for start in range(0, max_start + 1, WINDOW_STRIDE):
                 h_end = start + HISTORIC_WINDOW
                 p_end = h_end + pred_window
 
@@ -229,12 +237,35 @@ def _split_data(
     val_data   = _make_records(splits["val"])
     test_data  = _make_records(splits["test"])
 
+    # Thin datasets by subsampling *generated windows*, not raw rows, so
+    # each remaining window still spans a valid contiguous time range.
+    if 0 < data_frac < 1:
+        train_data = _subsample_records(train_data, data_frac, rng)
+        val_data   = _subsample_records(val_data, data_frac, rng)
+        test_data  = _subsample_records(test_data, data_frac, rng)
+
     # Thin the *train* windows
     if 0 < train_frac < 1:
         k = int(len(train_data) * train_frac)
         train_data = rng.choice(train_data, size=k, replace=False).tolist()
 
     return train_data, val_data, test_data
+
+
+def _subsample_records(
+    records: List[Dict[str, Any]],
+    frac: float,
+    rng: np.random.Generator
+) -> List[Dict[str, Any]]:
+    """Randomly keep a fraction of already-built window records."""
+
+    if not records:
+        return records
+
+    k = max(1, int(len(records) * frac))
+    keep_idx = rng.choice(len(records), size=k, replace=False)
+
+    return [records[i] for i in keep_idx]
 
 
 def _load_and_merge_df(local_dir: str) -> pd.DataFrame:
