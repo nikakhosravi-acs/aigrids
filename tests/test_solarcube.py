@@ -13,7 +13,7 @@ import os
 import string
 import random
 
-from aidotgrids import load
+from aigrids import load
 
 # create a random root path name
 random_string = ''.join(

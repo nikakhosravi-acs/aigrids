@@ -2,7 +2,7 @@
 
 Example usage:
 --------------
-    from aidotgrids import load
+    from aigrids import load
 
     ds = load.load_task(
         task_name='WindFarm', 
